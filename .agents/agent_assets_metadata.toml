@@ -1,0 +1,32 @@
+uploads = []
+outputs = []
+
+[[generated]]
+id = "WnMnklJ9TuAFy1ORMJVJ6"
+uri = "file://artifacts/qvintess/public/images/hero-abstract.png"
+type = "image"
+title = "Abstract fluid glass lime reflections"
+
+[[generated]]
+id = "ZcAKwC_tfXMwNBTWHJoHC"
+uri = "file://artifacts/qvintess/public/images/work-1.png"
+type = "image"
+title = "Dark architectural interior rendering"
+
+[[generated]]
+id = "5NsJT_AW0D8FTLqiTptXm"
+uri = "file://artifacts/qvintess/public/images/work-2.png"
+type = "image"
+title = "Avant-garde fashion editorial photography"
+
+[[generated]]
+id = "_XPtYFGe5FPZ_ROhdqrmy"
+uri = "file://artifacts/qvintess/public/images/work-3.png"
+type = "image"
+title = "Minimalist industrial tech product"
+
+[[generated]]
+id = "SVhM2sd1VOFGQAcek1vzP"
+uri = "file://artifacts/qvintess/public/images/avatar-1.png"
+type = "image"
+title = "Professional dark moody portrait"
