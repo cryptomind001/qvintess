@@ -356,10 +356,14 @@ export default function Qvintess() {
       code = await ensureProfile(session.user.id);
       if (code) setMyCode(code);
     }
+    if (!code) {
+      window.alert(t("Could not load your user code. Please sign out and back in.", "User code नहीं मिला। Sign out करके वापस आएं।"));
+      return;
+    }
 
     const { data, error } = await supabase
       .from("posts")
-      .insert({ user_id: session.user.id, content, category })
+      .insert({ user_id: session.user.id, user_code: code, content, category })
       .select("id, user_id, content, category, created_at")
       .single();
 
