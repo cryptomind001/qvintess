@@ -127,7 +127,45 @@ export default function Qvintess() {
     };
   }, []);
 
-  // Load my profile code whenever session changes
+  // Load my profile code whenever session changes (and create one if missing).
+  const ensureProfile = useCallback(async (userId: string): Promise<string | null> => {
+    // 1. Try to read existing profile (created by DB trigger on signup).
+    for (let i = 0; i < 3; i++) {
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("code")
+        .eq("id", userId)
+        .maybeSingle();
+      if (error) {
+        console.error("[qvintess] profile read failed:", error);
+        break;
+      }
+      if (data?.code) return data.code;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+
+    // 2. Fallback: trigger never fired (e.g. schema not installed before signup).
+    //    Insert a profile ourselves with a deterministic-ish code.
+    const fallbackCode = "USER" + userId.replace(/[^a-z0-9]/gi, "").slice(-4).toUpperCase();
+    const { data: inserted, error: insertErr } = await supabase
+      .from("profiles")
+      .insert({ id: userId, code: fallbackCode })
+      .select("code")
+      .single();
+    if (!insertErr && inserted?.code) return inserted.code;
+
+    // 3. If insert raced with the trigger, re-read.
+    const { data: again } = await supabase
+      .from("profiles")
+      .select("code")
+      .eq("id", userId)
+      .maybeSingle();
+    if (again?.code) return again.code;
+
+    if (insertErr) console.error("[qvintess] profile create failed:", insertErr);
+    return null;
+  }, []);
+
   useEffect(() => {
     if (!session) {
       setMyCode(null);
@@ -135,25 +173,13 @@ export default function Qvintess() {
     }
     let cancelled = false;
     (async () => {
-      // Profile is created by DB trigger; poll briefly in case of race.
-      for (let i = 0; i < 5; i++) {
-        const { data } = await supabase
-          .from("profiles")
-          .select("code")
-          .eq("id", session.user.id)
-          .maybeSingle();
-        if (cancelled) return;
-        if (data?.code) {
-          setMyCode(data.code);
-          return;
-        }
-        await new Promise((r) => setTimeout(r, 400));
-      }
+      const code = await ensureProfile(session.user.id);
+      if (!cancelled && code) setMyCode(code);
     })();
     return () => {
       cancelled = true;
     };
-  }, [session]);
+  }, [session, ensureProfile]);
 
   const resolveCodes = useCallback(async (ids: string[]) => {
     const missing = Array.from(new Set(ids)).filter((id) => !codeMap[id]);
@@ -319,24 +345,39 @@ export default function Qvintess() {
   };
 
   const postMsg = async () => {
-    if (!newPost.trim() || !session || !myCode) return;
+    if (!session) return;
     const content = newPost.trim();
+    if (!content) return;
     const category = newCat;
-    setNewPost("");
-    setShowPost(false);
+
+    // Make sure the user has a profile (creates one if missing).
+    let code = myCode;
+    if (!code) {
+      code = await ensureProfile(session.user.id);
+      if (code) setMyCode(code);
+    }
+
     const { data, error } = await supabase
       .from("posts")
       .insert({ user_id: session.user.id, content, category })
       .select("id, user_id, content, category, created_at")
       .single();
+
     if (error || !data) {
-      loadFeed();
+      console.error("[qvintess] post insert failed:", error);
+      window.alert(
+        t("Could not save post: ", "Post सेव नहीं हुआ: ") +
+          (error?.message ?? "unknown error"),
+      );
       return;
     }
+
+    setNewPost("");
+    setShowPost(false);
     const m: Msg = {
       id: data.id,
       user_id: data.user_id,
-      user: myCode,
+      user: code ?? "USER??",
       content: data.content,
       category: data.category,
       likes: 0,
@@ -347,22 +388,36 @@ export default function Qvintess() {
   };
 
   const postCmt = async () => {
-    if (!newCmt.trim() || !activMsg || !session || !myCode) return;
+    if (!session || !activMsg) return;
     const content = newCmt.trim();
-    setNewCmt("");
+    if (!content) return;
+
+    let code = myCode;
+    if (!code) {
+      code = await ensureProfile(session.user.id);
+      if (code) setMyCode(code);
+    }
+
     const { data, error } = await supabase
       .from("comments")
       .insert({ post_id: activMsg.id, user_id: session.user.id, content })
       .select("id, post_id, user_id, content, created_at")
       .single();
+
     if (error || !data) {
-      loadFeed();
+      console.error("[qvintess] comment insert failed:", error);
+      window.alert(
+        t("Could not save reply: ", "Reply सेव नहीं हुआ: ") +
+          (error?.message ?? "unknown error"),
+      );
       return;
     }
+
+    setNewCmt("");
     const c: Comment = {
       id: data.id,
       user_id: data.user_id,
-      user: myCode,
+      user: code ?? "USER??",
       content: data.content,
       time: "just now",
     };
