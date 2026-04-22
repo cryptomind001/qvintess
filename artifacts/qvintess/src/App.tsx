@@ -52,12 +52,8 @@ export default function Qvintess() {
   const [myCode, setMyCode] = useState<string | null>(null);
   const [codeMap, setCodeMap] = useState<Record<string, string>>({});
 
-  const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
-  const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   const [page, setPage] = useState<"feed" | "detail" | "profile">("feed");
   const [msgs, setMsgs] = useState<Msg[]>([]);
@@ -217,31 +213,18 @@ export default function Qvintess() {
   }, [session, loadFeed]);
 
   // ---------- Auth actions ----------
-  const handleAuth = async () => {
+  const signInWithGoogle = async () => {
     setAuthError(null);
-    setAuthNotice(null);
-    if (!email.trim() || !password) {
-      setAuthError(t("Email and password are required.", "ईमेल और पासवर्ड चाहिए।"));
-      return;
-    }
     setAuthBusy(true);
-    if (authMode === "signin") {
-      const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
-      if (error) setAuthError(error.message);
-    } else {
-      const { data, error } = await supabase.auth.signUp({ email: email.trim(), password });
-      if (error) setAuthError(error.message);
-      else if (!data.session) {
-        setAuthNotice(
-          t(
-            "Account created. Check your email to confirm, then sign in.",
-            "खाता बना। ईमेल कन्फर्म करें, फिर sign in करें।",
-          ),
-        );
-        setAuthMode("signin");
-      }
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: { redirectTo: window.location.origin + window.location.pathname },
+    });
+    if (error) {
+      setAuthError(error.message);
+      setAuthBusy(false);
     }
-    setAuthBusy(false);
+    // On success the browser redirects to Google.
   };
 
   const signOut = async () => {
@@ -421,63 +404,48 @@ export default function Qvintess() {
 
   // ---------- Render: auth ----------
   if (!session) {
+    const gbtn: React.CSSProperties = {
+      display: "flex",
+      alignItems: "center",
+      gap: 12,
+      padding: "14px 28px",
+      borderRadius: 12,
+      background: "#0e1118",
+      border: "1px solid rgba(100,160,255,0.2)",
+      cursor: authBusy ? "wait" : "pointer",
+      fontFamily: "'Syne',sans-serif",
+      fontWeight: 600,
+      fontSize: 14,
+      color: "#e8eaf0",
+      width: "100%",
+      maxWidth: 300,
+      justifyContent: "center",
+      opacity: authBusy ? 0.7 : 1,
+    };
     return (
       <>
         <style>{`${FONT} *{box-sizing:border-box;margin:0;padding:0} body{background:#080a0f}`}</style>
         <div style={styles.app}>
           <div style={styles.login}>
             <div style={styles.loginLogo}>Qvintess</div>
-            <div style={{ fontFamily: "monospace", fontSize: 11, color: "#5a6070", marginBottom: 20, textTransform: "uppercase", letterSpacing: 2 }}>
-              {authMode === "signin" ? t("Sign in", "साइन इन") : t("Create account", "खाता बनाएं")}
-            </div>
-            <input
-              style={styles.input}
-              type="email"
-              placeholder={t("Email", "ईमेल")}
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              autoComplete="email"
-            />
-            <input
-              style={styles.input}
-              type="password"
-              placeholder={t("Password", "पासवर्ड")}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete={authMode === "signin" ? "current-password" : "new-password"}
-              onKeyDown={(e) => e.key === "Enter" && handleAuth()}
-            />
+            <button style={gbtn} onClick={signInWithGoogle} disabled={authBusy}>
+              <svg width="18" height="18" viewBox="0 0 24 24">
+                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
+                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
+              </svg>
+              {authBusy
+                ? t("Redirecting…", "रीडायरेक्ट हो रहा है…")
+                : t("Continue with Google", "Google से जारी रखें")}
+            </button>
             {authError && (
-              <div style={{ color: "#ff5b7a", fontSize: 12, marginBottom: 10, maxWidth: 320, textAlign: "center" }}>
+              <div style={{ color: "#ff5b7a", fontSize: 12, marginTop: 16, maxWidth: 320, textAlign: "center" }}>
                 {authError}
               </div>
             )}
-            {authNotice && (
-              <div style={{ color: "#00e5c4", fontSize: 12, marginBottom: 10, maxWidth: 320, textAlign: "center" }}>
-                {authNotice}
-              </div>
-            )}
-            <button style={styles.primaryBtn} onClick={handleAuth} disabled={authBusy}>
-              {authBusy
-                ? t("Please wait…", "कृपया रुकें…")
-                : authMode === "signin"
-                ? t("Sign in", "Sign in करें")
-                : t("Sign up", "Sign up करें")}
-            </button>
             <button
-              style={styles.linkBtn}
-              onClick={() => {
-                setAuthError(null);
-                setAuthNotice(null);
-                setAuthMode((m) => (m === "signin" ? "signup" : "signin"));
-              }}
-            >
-              {authMode === "signin"
-                ? t("New here? Create an account", "नए हैं? खाता बनाएं")
-                : t("Already have an account? Sign in", "पहले से खाता है? Sign in करें")}
-            </button>
-            <button
-              style={{ ...styles.linkBtn, color: "#5a6070", marginTop: 24 }}
+              style={{ background: "none", border: "none", color: "#5a6070", cursor: "pointer", fontFamily: "monospace", fontSize: 12, marginTop: 24 }}
               onClick={() => setLang((l) => (l === "EN" ? "HI" : "EN"))}
             >
               {lang === "EN" ? "हिंदी" : "English"}
