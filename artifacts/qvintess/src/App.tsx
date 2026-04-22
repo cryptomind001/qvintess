@@ -200,46 +200,33 @@ export default function Qvintess() {
   const loadFeed = useCallback(async () => {
     if (!session) return;
     setFeedLoading(true);
-    const [postsRes, commentsRes, likesRes, myLikesRes] = await Promise.all([
+    const [postsRes, commentsRes] = await Promise.all([
       supabase
         .from("posts")
-        .select("id, user_id, content, category, created_at, profiles(code)")
+        .select("id, user_id, user_code, content, category, likes, created_at")
         .order("created_at", { ascending: false }),
       supabase
         .from("comments")
-        .select("id, post_id, user_id, content, created_at, profiles(code)")
+        .select("id, post_id, user_code, content, created_at")
         .order("created_at", { ascending: true }),
-      supabase.from("likes").select("post_id"),
-      supabase.from("likes").select("post_id").eq("user_id", session.user.id),
     ]);
 
-    const likeCounts = new Map<number, number>();
-    for (const row of (likesRes.data ?? []) as { post_id: number }[]) {
-      likeCounts.set(row.post_id, (likeCounts.get(row.post_id) ?? 0) + 1);
-    }
-
-    const myLiked = new Set<number>(
-      ((myLikesRes.data ?? []) as { post_id: number }[]).map((r) => r.post_id),
-    );
-
-    type RawProfile = { code: string } | { code: string }[] | null;
-    const codeOf = (p: RawProfile): string =>
-      Array.isArray(p) ? p[0]?.code ?? "USER??" : p?.code ?? "USER??";
+    if (postsRes.error) console.error("[qvintess] load posts failed:", postsRes.error);
+    if (commentsRes.error) console.error("[qvintess] load comments failed:", commentsRes.error);
 
     const commentsByPost = new Map<number, Comment[]>();
     for (const c of (commentsRes.data ?? []) as Array<{
       id: number;
       post_id: number;
-      user_id: string;
+      user_code: string | null;
       content: string;
       created_at: string;
-      profiles: RawProfile;
     }>) {
       const arr = commentsByPost.get(c.post_id) ?? [];
       arr.push({
         id: c.id,
-        user_id: c.user_id,
-        user: codeOf(c.profiles),
+        user_id: "",
+        user: c.user_code ?? "USER??",
         content: c.content,
         time: fmtTime(c.created_at),
       });
@@ -248,30 +235,25 @@ export default function Qvintess() {
 
     const built: Msg[] = ((postsRes.data ?? []) as Array<{
       id: number;
-      user_id: string;
+      user_id: string | null;
+      user_code: string | null;
       content: string;
       category: string;
+      likes: number | null;
       created_at: string;
-      profiles: RawProfile;
     }>).map((p) => ({
       id: p.id,
-      user_id: p.user_id,
-      user: codeOf(p.profiles),
+      user_id: p.user_id ?? "",
+      user: p.user_code ?? "USER??",
       content: p.content,
       category: p.category,
-      likes: likeCounts.get(p.id) ?? 0,
+      likes: p.likes ?? 0,
       time: fmtTime(p.created_at),
       comments: commentsByPost.get(p.id) ?? [],
     }));
 
-    // Build code map from results
-    const map: Record<string, string> = {};
-    for (const p of built) map[p.user_id] = p.user;
-    for (const list of commentsByPost.values()) for (const c of list) map[c.user_id] = c.user;
-    setCodeMap((prev) => ({ ...prev, ...map }));
-
     setMsgs(built);
-    setLiked(myLiked);
+    // No per-user like tracking in schema — keep liked set as session-local.
     setFeedLoading(false);
   }, [session]);
 
@@ -329,18 +311,26 @@ export default function Qvintess() {
     if (activMsg?.id === id)
       setActivMsg((p) => (p ? { ...p, likes: was ? p.likes - 1 : p.likes + 1 } : p));
 
-    if (was) {
-      const { error } = await supabase
-        .from("likes")
-        .delete()
-        .eq("post_id", id)
-        .eq("user_id", session.user.id);
-      if (error) loadFeed();
-    } else {
-      const { error } = await supabase
-        .from("likes")
-        .insert({ post_id: id, user_id: session.user.id });
-      if (error) loadFeed();
+    // Schema stores the like count directly on posts.likes (no join table).
+    const current = msgs.find((m) => m.id === id)?.likes ?? 0;
+    const next = Math.max(0, was ? current - 1 : current + 1);
+    const { error } = await supabase
+      .from("posts")
+      .update({ likes: next })
+      .eq("id", id);
+    if (error) {
+      console.error("[qvintess] like update failed:", error);
+      window.alert(
+        t("Could not update like: ", "Like update नहीं हुआ: ") + error.message,
+      );
+      // Revert optimistic state.
+      setLiked((p) => {
+        const n = new Set(p);
+        if (was) n.add(id);
+        else n.delete(id);
+        return n;
+      });
+      loadFeed();
     }
   };
 
@@ -363,8 +353,8 @@ export default function Qvintess() {
 
     const { data, error } = await supabase
       .from("posts")
-      .insert({ user_id: session.user.id, user_code: code, content, category })
-      .select("id, user_id, content, category, created_at")
+      .insert({ user_id: session.user.id, user_code: code, content, category, likes: 0 })
+      .select("id, user_id, user_code, content, category, likes, created_at")
       .single();
 
     if (error || !data) {
@@ -380,11 +370,11 @@ export default function Qvintess() {
     setShowPost(false);
     const m: Msg = {
       id: data.id,
-      user_id: data.user_id,
-      user: code ?? "USER??",
+      user_id: data.user_id ?? "",
+      user: data.user_code ?? code,
       content: data.content,
       category: data.category,
-      likes: 0,
+      likes: data.likes ?? 0,
       time: "just now",
       comments: [],
     };
@@ -401,11 +391,15 @@ export default function Qvintess() {
       code = await ensureProfile(session.user.id);
       if (code) setMyCode(code);
     }
+    if (!code) {
+      window.alert(t("Could not load your user code. Please sign out and back in.", "User code नहीं मिला। Sign out करके वापस आएं।"));
+      return;
+    }
 
     const { data, error } = await supabase
       .from("comments")
-      .insert({ post_id: activMsg.id, user_id: session.user.id, content })
-      .select("id, post_id, user_id, content, created_at")
+      .insert({ post_id: activMsg.id, user_code: code, content })
+      .select("id, post_id, user_code, content, created_at")
       .single();
 
     if (error || !data) {
@@ -420,8 +414,8 @@ export default function Qvintess() {
     setNewCmt("");
     const c: Comment = {
       id: data.id,
-      user_id: data.user_id,
-      user: code ?? "USER??",
+      user_id: "",
+      user: data.user_code ?? code,
       content: data.content,
       time: "just now",
     };
