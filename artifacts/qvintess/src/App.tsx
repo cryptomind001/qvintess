@@ -92,40 +92,20 @@ export default function Qvintess() {
     };
 
     (async () => {
-      try {
-        if (typeof window !== "undefined") {
-          const params = new URLSearchParams(window.location.search);
-          const code = params.get("code");
-          const errDesc = params.get("error_description") || params.get("error");
-          if (errDesc) {
-            setAuthError(errDesc);
-            cleanUrl();
-          } else if (code) {
-            // Guard against React StrictMode double-mount and HMR re-runs:
-            // share a single in-flight exchange across all useEffect invocations
-            // so the PKCE verifier is only consumed once.
-            const w = window as unknown as {
-              __qvintessExchange?: Promise<{ error: { message: string } | null }>;
-            };
-            if (!w.__qvintessExchange) {
-              w.__qvintessExchange = supabase.auth.exchangeCodeForSession(
-                window.location.href,
-              ) as Promise<{ error: { message: string } | null }>;
-            }
-            const { error } = await w.__qvintessExchange;
-            if (error) setAuthError(error.message);
-            cleanUrl();
-          }
-        }
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        setAuthError(msg);
+      // Implicit flow: tokens arrive in the URL hash (#access_token=...).
+      // Supabase auto-consumes them when detectSessionInUrl is enabled; we
+      // just need to surface any OAuth errors and tidy the URL afterwards.
+      if (typeof window !== "undefined") {
+        const params = new URLSearchParams(window.location.search);
+        const errDesc = params.get("error_description") || params.get("error");
+        if (errDesc) setAuthError(errDesc);
       }
 
       const { data } = await supabase.auth.getSession();
       if (cancelled) return;
       setSession(data.session);
       setAuthLoading(false);
+      cleanUrl();
     })();
 
     const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => {

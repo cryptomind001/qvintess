@@ -13,8 +13,8 @@ export const supabase = createClient(url, anonKey, {
   auth: {
     persistSession: true,
     autoRefreshToken: true,
-    detectSessionInUrl: false,
-    flowType: "pkce",
+    detectSessionInUrl: true,
+    flowType: "implicit",
     storageKey: "qvintess.auth",
   },
 });
