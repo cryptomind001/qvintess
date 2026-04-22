@@ -74,14 +74,55 @@ export default function Qvintess() {
 
   // ---------- Auth bootstrap ----------
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
+    let cancelled = false;
+
+    const cleanUrl = () => {
+      if (typeof window === "undefined") return;
+      const url = new URL(window.location.href);
+      const hadCode = url.searchParams.has("code");
+      const hadHashToken = url.hash.includes("access_token");
+      if (hadCode) {
+        url.searchParams.delete("code");
+        url.searchParams.delete("state");
+      }
+      if (hadCode || hadHashToken) {
+        const clean = url.pathname + url.search.replace(/^\?$/, "") + (hadHashToken ? "" : url.hash);
+        window.history.replaceState({}, "", clean);
+      }
+    };
+
+    (async () => {
+      try {
+        if (typeof window !== "undefined") {
+          const params = new URLSearchParams(window.location.search);
+          const code = params.get("code");
+          const errDesc = params.get("error_description") || params.get("error");
+          if (errDesc) {
+            setAuthError(errDesc);
+            cleanUrl();
+          } else if (code) {
+            const { error } = await supabase.auth.exchangeCodeForSession(window.location.href);
+            if (error) setAuthError(error.message);
+            cleanUrl();
+          }
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setAuthError(msg);
+      }
+
+      const { data } = await supabase.auth.getSession();
+      if (cancelled) return;
       setSession(data.session);
       setAuthLoading(false);
-    });
+    })();
+
     const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => {
       setSession(s);
+      setAuthLoading(false);
     });
     return () => {
+      cancelled = true;
       sub.subscription.unsubscribe();
     };
   }, []);
