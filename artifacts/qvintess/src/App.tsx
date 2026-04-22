@@ -101,7 +101,18 @@ export default function Qvintess() {
             setAuthError(errDesc);
             cleanUrl();
           } else if (code) {
-            const { error } = await supabase.auth.exchangeCodeForSession(window.location.href);
+            // Guard against React StrictMode double-mount and HMR re-runs:
+            // share a single in-flight exchange across all useEffect invocations
+            // so the PKCE verifier is only consumed once.
+            const w = window as unknown as {
+              __qvintessExchange?: Promise<{ error: { message: string } | null }>;
+            };
+            if (!w.__qvintessExchange) {
+              w.__qvintessExchange = supabase.auth.exchangeCodeForSession(
+                window.location.href,
+              ) as Promise<{ error: { message: string } | null }>;
+            }
+            const { error } = await w.__qvintessExchange;
             if (error) setAuthError(error.message);
             cleanUrl();
           }
