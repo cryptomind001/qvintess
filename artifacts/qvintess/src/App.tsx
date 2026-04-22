@@ -325,6 +325,43 @@ export default function Qvintess() {
     }
   };
 
+  const deletePost = async (id: number) => {
+    if (!session) return;
+    const post = msgs.find((m) => m.id === id);
+    if (!post || post.user_id !== session.user.id) return;
+    const ok = window.confirm(
+      t("Delete this post? This cannot be undone.", "यह post delete करें? यह undo नहीं हो सकता।"),
+    );
+    if (!ok) return;
+    // Remove dependent comments first (no FK cascade in user's schema).
+    const { error: cErr } = await supabase.from("comments").delete().eq("post_id", id);
+    if (cErr) {
+      console.error("[qvintess] delete comments failed:", cErr);
+      window.alert(t("Could not delete: ", "Delete नहीं हुआ: ") + cErr.message);
+      return;
+    }
+    const { error } = await supabase
+      .from("posts")
+      .delete()
+      .eq("id", id)
+      .eq("user_id", session.user.id);
+    if (error) {
+      console.error("[qvintess] delete post failed:", error);
+      window.alert(t("Could not delete: ", "Delete नहीं हुआ: ") + error.message);
+      return;
+    }
+    setMsgs((p) => p.filter((m) => m.id !== id));
+    setLiked((p) => {
+      const n = new Set(p);
+      n.delete(id);
+      return n;
+    });
+    if (activMsg?.id === id) {
+      setActivMsg(null);
+      setPage("feed");
+    }
+  };
+
   const postMsg = async () => {
     if (!session) return;
     const content = newPost.trim();
@@ -599,6 +636,15 @@ export default function Qvintess() {
                         {liked.has(m.id) ? "♥" : "♡"} {m.likes}
                       </button>
                       <span style={styles.act} onClick={() => goDetail(m)}>💬 {m.comments.length} {t("replies", "जवाब")}</span>
+                      {session?.user.id === m.user_id && (
+                        <button
+                          style={{ ...styles.act, color: "#5a6070", marginLeft: "auto", background: "none", border: "none", cursor: "pointer" }}
+                          onClick={(e) => { e.stopPropagation(); deletePost(m.id); }}
+                          title={t("Delete", "Delete")}
+                        >
+                          🗑
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))
@@ -645,6 +691,15 @@ export default function Qvintess() {
                     {liked.has(activMsg.id) ? "♥" : "♡"} {activMsg.likes}
                   </button>
                   <span style={styles.act}>💬 {activMsg.comments.length} {t("replies", "जवाब")}</span>
+                  {session?.user.id === activMsg.user_id && (
+                    <button
+                      style={{ ...styles.act, color: "#5a6070", marginLeft: "auto", background: "none", border: "none", cursor: "pointer" }}
+                      onClick={() => deletePost(activMsg.id)}
+                      title={t("Delete", "Delete")}
+                    >
+                      🗑
+                    </button>
+                  )}
                 </div>
               </div>
               <div style={{ padding: "12px 16px", fontFamily: "monospace", fontSize: 11, color: "#5a6070", textTransform: "uppercase", letterSpacing: 1.5, borderBottom: "1px solid rgba(255,255,255,0.07)" }}>
