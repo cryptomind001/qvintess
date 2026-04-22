@@ -1,27 +1,8 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
+import type { Session } from "@supabase/supabase-js";
+import { supabase } from "@/lib/supabase";
 
 const FONT = `@import url('https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Syne:wght@400;600;700;800&display=swap');`;
-
-type UserCode = string;
-type Comment = { id: number; user: UserCode; content: string; time: string };
-type Msg = {
-  id: number;
-  user: UserCode;
-  content: string;
-  category: string;
-  likes: number;
-  time: string;
-  comments: Comment[];
-};
-
-const registry: Record<string, { code: string; joined: string }> = {};
-let nextIdx = 1;
-function assignCode() {
-  const code = `USER${String(nextIdx).padStart(2, "0")}`;
-  nextIdx++;
-  registry[code] = { code, joined: "Apr 2026" };
-  return code;
-}
 
 const CATS = ["All", "Career", "Relationships", "Mental Health", "Finance", "General"];
 const CC: Record<string, string> = {
@@ -32,13 +13,57 @@ const CC: Record<string, string> = {
   General: "#fb923c",
 };
 
+type Comment = {
+  id: number;
+  user: string;
+  user_id: string;
+  content: string;
+  time: string;
+};
+
+type Msg = {
+  id: number;
+  user: string;
+  user_id: string;
+  content: string;
+  category: string;
+  likes: number;
+  time: string;
+  comments: Comment[];
+};
+
+function fmtTime(iso: string): string {
+  const d = new Date(iso);
+  const diff = Date.now() - d.getTime();
+  const s = Math.floor(diff / 1000);
+  if (s < 60) return "just now";
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h`;
+  const days = Math.floor(h / 24);
+  if (days < 7) return `${days}d`;
+  return d.toLocaleDateString();
+}
+
 export default function Qvintess() {
-  const [page, setPage] = useState<string>("login");
-  const [me, setMe] = useState<UserCode | null>(null);
+  const [session, setSession] = useState<Session | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [myCode, setMyCode] = useState<string | null>(null);
+  const [codeMap, setCodeMap] = useState<Record<string, string>>({});
+
+  const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  const [page, setPage] = useState<"feed" | "detail" | "profile">("feed");
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [activMsg, setActivMsg] = useState<Msg | null>(null);
-  const [profUser, setProfUser] = useState<UserCode | null>(null);
-  const [prevPage, setPrevPage] = useState<string>("feed");
+  const [profUser, setProfUser] = useState<string | null>(null);
+  const [prevPage, setPrevPage] = useState<"feed" | "detail" | "profile">("feed");
   const [cat, setCat] = useState<string>("All");
   const [lang, setLang] = useState<"EN" | "HI">("EN");
   const [newPost, setNewPost] = useState("");
@@ -46,26 +71,204 @@ export default function Qvintess() {
   const [newCmt, setNewCmt] = useState("");
   const [liked, setLiked] = useState<Set<number>>(new Set());
   const [showPost, setShowPost] = useState(false);
+  const [feedLoading, setFeedLoading] = useState(false);
   const cinRef = useRef<HTMLInputElement | null>(null);
 
   const t = (en: string, hi: string) => (lang === "HI" ? hi : en);
-  const login = () => {
-    const c = assignCode();
-    setMe(c);
+
+  // ---------- Auth bootstrap ----------
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      setAuthLoading(false);
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => {
+      setSession(s);
+    });
+    return () => {
+      sub.subscription.unsubscribe();
+    };
+  }, []);
+
+  // Load my profile code whenever session changes
+  useEffect(() => {
+    if (!session) {
+      setMyCode(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      // Profile is created by DB trigger; poll briefly in case of race.
+      for (let i = 0; i < 5; i++) {
+        const { data } = await supabase
+          .from("profiles")
+          .select("code")
+          .eq("id", session.user.id)
+          .maybeSingle();
+        if (cancelled) return;
+        if (data?.code) {
+          setMyCode(data.code);
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [session]);
+
+  const resolveCodes = useCallback(async (ids: string[]) => {
+    const missing = Array.from(new Set(ids)).filter((id) => !codeMap[id]);
+    if (missing.length === 0) return;
+    const { data } = await supabase
+      .from("profiles")
+      .select("id, code")
+      .in("id", missing);
+    if (data && data.length) {
+      setCodeMap((p) => {
+        const n = { ...p };
+        for (const r of data as { id: string; code: string }[]) n[r.id] = r.code;
+        return n;
+      });
+    }
+  }, [codeMap]);
+
+  const loadFeed = useCallback(async () => {
+    if (!session) return;
+    setFeedLoading(true);
+    const [postsRes, commentsRes, likesRes, myLikesRes] = await Promise.all([
+      supabase
+        .from("posts")
+        .select("id, user_id, content, category, created_at, profiles(code)")
+        .order("created_at", { ascending: false }),
+      supabase
+        .from("comments")
+        .select("id, post_id, user_id, content, created_at, profiles(code)")
+        .order("created_at", { ascending: true }),
+      supabase.from("likes").select("post_id"),
+      supabase.from("likes").select("post_id").eq("user_id", session.user.id),
+    ]);
+
+    const likeCounts = new Map<number, number>();
+    for (const row of (likesRes.data ?? []) as { post_id: number }[]) {
+      likeCounts.set(row.post_id, (likeCounts.get(row.post_id) ?? 0) + 1);
+    }
+
+    const myLiked = new Set<number>(
+      ((myLikesRes.data ?? []) as { post_id: number }[]).map((r) => r.post_id),
+    );
+
+    type RawProfile = { code: string } | { code: string }[] | null;
+    const codeOf = (p: RawProfile): string =>
+      Array.isArray(p) ? p[0]?.code ?? "USER??" : p?.code ?? "USER??";
+
+    const commentsByPost = new Map<number, Comment[]>();
+    for (const c of (commentsRes.data ?? []) as Array<{
+      id: number;
+      post_id: number;
+      user_id: string;
+      content: string;
+      created_at: string;
+      profiles: RawProfile;
+    }>) {
+      const arr = commentsByPost.get(c.post_id) ?? [];
+      arr.push({
+        id: c.id,
+        user_id: c.user_id,
+        user: codeOf(c.profiles),
+        content: c.content,
+        time: fmtTime(c.created_at),
+      });
+      commentsByPost.set(c.post_id, arr);
+    }
+
+    const built: Msg[] = ((postsRes.data ?? []) as Array<{
+      id: number;
+      user_id: string;
+      content: string;
+      category: string;
+      created_at: string;
+      profiles: RawProfile;
+    }>).map((p) => ({
+      id: p.id,
+      user_id: p.user_id,
+      user: codeOf(p.profiles),
+      content: p.content,
+      category: p.category,
+      likes: likeCounts.get(p.id) ?? 0,
+      time: fmtTime(p.created_at),
+      comments: commentsByPost.get(p.id) ?? [],
+    }));
+
+    // Build code map from results
+    const map: Record<string, string> = {};
+    for (const p of built) map[p.user_id] = p.user;
+    for (const list of commentsByPost.values()) for (const c of list) map[c.user_id] = c.user;
+    setCodeMap((prev) => ({ ...prev, ...map }));
+
+    setMsgs(built);
+    setLiked(myLiked);
+    setFeedLoading(false);
+  }, [session]);
+
+  useEffect(() => {
+    if (session) loadFeed();
+  }, [session, loadFeed]);
+
+  // ---------- Auth actions ----------
+  const handleAuth = async () => {
+    setAuthError(null);
+    setAuthNotice(null);
+    if (!email.trim() || !password) {
+      setAuthError(t("Email and password are required.", "ईमेल और पासवर्ड चाहिए।"));
+      return;
+    }
+    setAuthBusy(true);
+    if (authMode === "signin") {
+      const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+      if (error) setAuthError(error.message);
+    } else {
+      const { data, error } = await supabase.auth.signUp({ email: email.trim(), password });
+      if (error) setAuthError(error.message);
+      else if (!data.session) {
+        setAuthNotice(
+          t(
+            "Account created. Check your email to confirm, then sign in.",
+            "खाता बना। ईमेल कन्फर्म करें, फिर sign in करें।",
+          ),
+        );
+        setAuthMode("signin");
+      }
+    }
+    setAuthBusy(false);
+  };
+
+  const signOut = async () => {
+    await supabase.auth.signOut();
+    setMsgs([]);
+    setLiked(new Set());
+    setActivMsg(null);
+    setProfUser(null);
     setPage("feed");
   };
+
+  // ---------- Navigation ----------
   const goDetail = (m: Msg) => {
     setActivMsg(m);
     setPage("detail");
   };
-  const goProfile = (code: UserCode, from?: string) => {
+  const goProfile = (code: string, from?: "feed" | "detail" | "profile") => {
     setProfUser(code);
     setPrevPage(from || "feed");
     setPage("profile");
   };
 
-  const toggleLike = (id: number) => {
+  // ---------- Mutations ----------
+  const toggleLike = async (id: number) => {
+    if (!session) return;
     const was = liked.has(id);
+    // optimistic
     setLiked((p) => {
       const n = new Set(p);
       if (was) n.delete(id);
@@ -75,42 +278,82 @@ export default function Qvintess() {
     setMsgs((p) => p.map((m) => (m.id === id ? { ...m, likes: was ? m.likes - 1 : m.likes + 1 } : m)));
     if (activMsg?.id === id)
       setActivMsg((p) => (p ? { ...p, likes: was ? p.likes - 1 : p.likes + 1 } : p));
+
+    if (was) {
+      const { error } = await supabase
+        .from("likes")
+        .delete()
+        .eq("post_id", id)
+        .eq("user_id", session.user.id);
+      if (error) loadFeed();
+    } else {
+      const { error } = await supabase
+        .from("likes")
+        .insert({ post_id: id, user_id: session.user.id });
+      if (error) loadFeed();
+    }
   };
 
-  const postMsg = () => {
-    if (!newPost.trim() || !me) return;
+  const postMsg = async () => {
+    if (!newPost.trim() || !session || !myCode) return;
+    const content = newPost.trim();
+    const category = newCat;
+    setNewPost("");
+    setShowPost(false);
+    const { data, error } = await supabase
+      .from("posts")
+      .insert({ user_id: session.user.id, content, category })
+      .select("id, user_id, content, category, created_at")
+      .single();
+    if (error || !data) {
+      loadFeed();
+      return;
+    }
     const m: Msg = {
-      id: msgs.length + 1,
-      user: me,
-      content: newPost.trim(),
-      category: newCat,
+      id: data.id,
+      user_id: data.user_id,
+      user: myCode,
+      content: data.content,
+      category: data.category,
       likes: 0,
       time: "just now",
       comments: [],
     };
     setMsgs((p) => [m, ...p]);
-    setNewPost("");
-    setShowPost(false);
   };
 
-  const postCmt = () => {
-    if (!newCmt.trim() || !activMsg || !me) return;
+  const postCmt = async () => {
+    if (!newCmt.trim() || !activMsg || !session || !myCode) return;
+    const content = newCmt.trim();
+    setNewCmt("");
+    const { data, error } = await supabase
+      .from("comments")
+      .insert({ post_id: activMsg.id, user_id: session.user.id, content })
+      .select("id, post_id, user_id, content, created_at")
+      .single();
+    if (error || !data) {
+      loadFeed();
+      return;
+    }
     const c: Comment = {
-      id: activMsg.comments.length + 1,
-      user: me,
-      content: newCmt.trim(),
+      id: data.id,
+      user_id: data.user_id,
+      user: myCode,
+      content: data.content,
       time: "just now",
     };
     const upd: Msg = { ...activMsg, comments: [...activMsg.comments, c] };
     setActivMsg(upd);
     setMsgs((p) => p.map((m) => (m.id === activMsg.id ? upd : m)));
-    setNewCmt("");
   };
 
+  // ---------- Derived ----------
   const filtered = msgs.filter((m) => cat === "All" || m.category === cat);
-  const uMsgs = (code: UserCode) => msgs.filter((m) => m.user === code);
-  const uCmts = (code: UserCode) =>
+  const uMsgs = (code: string) => msgs.filter((m) => m.user === code);
+  const uCmts = (code: string) =>
     msgs.flatMap((m) => m.comments.filter((c) => c.user === code).map((c) => ({ ...c, onMsg: m.content })));
+
+  void resolveCodes; // reserved for future profile-by-id lookups
 
   const Tag = ({ c }: { c: string }) => (
     <span
@@ -138,8 +381,10 @@ export default function Qvintess() {
     lbtn: { fontFamily: "monospace", fontSize: 11, color: "#5a6070", cursor: "pointer", padding: "4px 8px", borderRadius: 4, border: "1px solid rgba(255,255,255,0.07)", background: "none" },
     back: { background: "none", border: "none", color: "#5a6070", cursor: "pointer", fontSize: 18, padding: "4px 8px" },
     login: { minHeight: "100vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "40px 24px", position: "relative", background: "#080a0f" },
-    loginLogo: { fontSize: 56, fontWeight: 800, letterSpacing: -2, marginBottom: 40, background: "linear-gradient(135deg,#5b8cff 0%,#00e5c4 60%,#a78bfa 100%)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" },
-    gbtn: { display: "flex", alignItems: "center", gap: 12, padding: "14px 28px", borderRadius: 12, background: "#0e1118", border: "1px solid rgba(100,160,255,0.2)", cursor: "pointer", fontFamily: "'Syne',sans-serif", fontWeight: 600, fontSize: 14, color: "#e8eaf0", width: "100%", maxWidth: 300, justifyContent: "center" },
+    loginLogo: { fontSize: 56, fontWeight: 800, letterSpacing: -2, marginBottom: 32, background: "linear-gradient(135deg,#5b8cff 0%,#00e5c4 60%,#a78bfa 100%)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" },
+    input: { width: "100%", maxWidth: 320, background: "#0e1118", border: "1px solid rgba(100,160,255,0.2)", borderRadius: 10, padding: "12px 14px", color: "#e8eaf0", fontFamily: "'Syne',sans-serif", fontSize: 14, outline: "none", marginBottom: 10 },
+    primaryBtn: { display: "flex", alignItems: "center", gap: 12, padding: "12px 28px", borderRadius: 10, background: "linear-gradient(135deg,#5b8cff,#00e5c4)", border: "none", cursor: "pointer", fontFamily: "'Syne',sans-serif", fontWeight: 700, fontSize: 14, color: "#08101a", width: "100%", maxWidth: 320, justifyContent: "center" },
+    linkBtn: { background: "none", border: "none", color: "#5b8cff", cursor: "pointer", fontFamily: "monospace", fontSize: 12, marginTop: 16 },
     card: { padding: 16, borderBottom: "1px solid rgba(255,255,255,0.07)", cursor: "pointer" },
     row: { display: "flex", alignItems: "center", gap: 8, marginBottom: 10 },
     uc: { fontFamily: "monospace", fontSize: 11, fontWeight: 700, color: "#00e5c4", cursor: "pointer", padding: "2px 6px", borderRadius: 4, background: "rgba(0,229,196,0.06)" },
@@ -160,32 +405,102 @@ export default function Qvintess() {
     av: { width: 72, height: 72, borderRadius: "50%", background: "linear-gradient(135deg,#5b8cff,#00e5c4)", margin: "0 auto 12px", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "monospace", fontSize: 11, fontWeight: 700, color: "#fff" },
   };
 
+  // ---------- Render: loading ----------
+  if (authLoading) {
+    return (
+      <>
+        <style>{`${FONT} *{box-sizing:border-box;margin:0;padding:0} body{background:#080a0f}`}</style>
+        <div style={styles.app}>
+          <div style={styles.login}>
+            <div style={styles.loginLogo}>Qvintess</div>
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  // ---------- Render: auth ----------
+  if (!session) {
+    return (
+      <>
+        <style>{`${FONT} *{box-sizing:border-box;margin:0;padding:0} body{background:#080a0f}`}</style>
+        <div style={styles.app}>
+          <div style={styles.login}>
+            <div style={styles.loginLogo}>Qvintess</div>
+            <div style={{ fontFamily: "monospace", fontSize: 11, color: "#5a6070", marginBottom: 20, textTransform: "uppercase", letterSpacing: 2 }}>
+              {authMode === "signin" ? t("Sign in", "साइन इन") : t("Create account", "खाता बनाएं")}
+            </div>
+            <input
+              style={styles.input}
+              type="email"
+              placeholder={t("Email", "ईमेल")}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              autoComplete="email"
+            />
+            <input
+              style={styles.input}
+              type="password"
+              placeholder={t("Password", "पासवर्ड")}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete={authMode === "signin" ? "current-password" : "new-password"}
+              onKeyDown={(e) => e.key === "Enter" && handleAuth()}
+            />
+            {authError && (
+              <div style={{ color: "#ff5b7a", fontSize: 12, marginBottom: 10, maxWidth: 320, textAlign: "center" }}>
+                {authError}
+              </div>
+            )}
+            {authNotice && (
+              <div style={{ color: "#00e5c4", fontSize: 12, marginBottom: 10, maxWidth: 320, textAlign: "center" }}>
+                {authNotice}
+              </div>
+            )}
+            <button style={styles.primaryBtn} onClick={handleAuth} disabled={authBusy}>
+              {authBusy
+                ? t("Please wait…", "कृपया रुकें…")
+                : authMode === "signin"
+                ? t("Sign in", "Sign in करें")
+                : t("Sign up", "Sign up करें")}
+            </button>
+            <button
+              style={styles.linkBtn}
+              onClick={() => {
+                setAuthError(null);
+                setAuthNotice(null);
+                setAuthMode((m) => (m === "signin" ? "signup" : "signin"));
+              }}
+            >
+              {authMode === "signin"
+                ? t("New here? Create an account", "नए हैं? खाता बनाएं")
+                : t("Already have an account? Sign in", "पहले से खाता है? Sign in करें")}
+            </button>
+            <button
+              style={{ ...styles.linkBtn, color: "#5a6070", marginTop: 24 }}
+              onClick={() => setLang((l) => (l === "EN" ? "HI" : "EN"))}
+            >
+              {lang === "EN" ? "हिंदी" : "English"}
+            </button>
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  // ---------- Render: app ----------
   return (
     <>
       <style>{`${FONT} *{box-sizing:border-box;margin:0;padding:0} body{background:#080a0f}`}</style>
       <div style={styles.app}>
-
-        {page === "login" && (
-          <div style={styles.login}>
-            <div style={styles.loginLogo}>Qvintess</div>
-            <button style={styles.gbtn} onClick={login}>
-              <svg width="18" height="18" viewBox="0 0 24 24">
-                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
-                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
-              </svg>
-              {t("Continue with Google", "Google से जारी रखें")}
-            </button>
-          </div>
-        )}
 
         {page === "feed" && (
           <>
             <nav style={styles.nav}>
               <span style={styles.logo}>Qvintess</span>
               <button style={styles.lbtn} onClick={() => setLang((l) => (l === "EN" ? "HI" : "EN"))}>{lang}</button>
-              <span style={styles.chip} onClick={() => me && goProfile(me, "feed")}>{me}</span>
+              <button style={styles.lbtn} onClick={signOut}>{t("Out", "बाहर")}</button>
+              <span style={styles.chip} onClick={() => myCode && goProfile(myCode, "feed")}>{myCode ?? "…"}</span>
             </nav>
             <div style={{ paddingBottom: 80 }}>
               <div style={{ display: "flex", gap: 8, padding: "12px 16px", overflowX: "auto", borderBottom: "1px solid rgba(255,255,255,0.07)" }}>
@@ -209,7 +524,11 @@ export default function Qvintess() {
                   </button>
                 ))}
               </div>
-              {filtered.length === 0 ? (
+              {feedLoading && msgs.length === 0 ? (
+                <p style={{ padding: 48, textAlign: "center", fontFamily: "monospace", fontSize: 12, color: "#5a6070" }}>
+                  {t("Loading…", "लोड हो रहा है…")}
+                </p>
+              ) : filtered.length === 0 ? (
                 <p style={{ padding: 48, textAlign: "center", fontFamily: "monospace", fontSize: 12, color: "#5a6070" }}>
                   {t("No posts yet. Be the first!", "अभी कोई post नहीं।")}
                 </p>
@@ -320,7 +639,7 @@ export default function Qvintess() {
                 <div style={styles.ph}>
                   <div style={styles.av}>{profUser}</div>
                   <div style={{ fontFamily: "monospace", fontSize: 22, fontWeight: 700, marginBottom: 4 }}>{profUser}</div>
-                  {profUser === me && (
+                  {profUser === myCode && (
                     <div style={{ fontFamily: "monospace", fontSize: 10, color: "#00e5c4", background: "rgba(0,229,196,0.08)", padding: "3px 10px", borderRadius: 20, display: "inline-block", marginBottom: 12 }}>
                       ● {t("You", "आप")}
                     </div>

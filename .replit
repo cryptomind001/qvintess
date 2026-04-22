@@ -20,5 +20,19 @@ path = "scripts/post-merge.sh"
 timeoutMs = 20000
 
 [[ports]]
+localPort = 8080
+externalPort = 8080
+
+[[ports]]
+localPort = 8081
+externalPort = 8081
+
+[[ports]]
 localPort = 24895
 externalPort = 80
+
+[userenv]
+
+[userenv.shared]
+VITE_SUPABASE_URL = "https://sdagsetlcwripxcoyuuf.supabase.co"
+VITE_SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNkYWdzZXRsY3dyaXB4Y295dXVmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzY4MjM0OTEsImV4cCI6MjA5MjM5OTQ5MX0.EZmpgeK3_hI_Ug4EbSFZie7dhZrOcocQi4f2gVap2pA"
