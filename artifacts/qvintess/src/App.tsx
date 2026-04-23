@@ -70,6 +70,15 @@ export default function Qvintess() {
   const [reportFor, setReportFor] = useState<number | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [reported, setReported] = useState<Set<number>>(new Set());
+  const [muted, setMuted] = useState<Set<string>>(() => {
+    if (typeof window === "undefined") return new Set();
+    try {
+      const raw = window.localStorage.getItem("qvintess.muted");
+      return new Set(raw ? (JSON.parse(raw) as string[]) : []);
+    } catch {
+      return new Set();
+    }
+  });
   const [feedLoading, setFeedLoading] = useState(false);
   const cinRef = useRef<HTMLInputElement | null>(null);
 
@@ -546,7 +555,25 @@ export default function Qvintess() {
   };
 
   // ---------- Derived ----------
-  const filtered = msgs.filter((m) => cat === "All" || m.category === cat);
+  const toggleMute = (code: string) => {
+    if (!code || code === myCode) return;
+    setMuted((p) => {
+      const n = new Set(p);
+      if (n.has(code)) n.delete(code);
+      else n.add(code);
+      try {
+        window.localStorage.setItem("qvintess.muted", JSON.stringify(Array.from(n)));
+      } catch {
+        // ignore storage errors
+      }
+      return n;
+    });
+  };
+
+  const visibleMsgs = msgs
+    .filter((m) => !muted.has(m.user))
+    .map((m) => ({ ...m, comments: m.comments.filter((c) => !muted.has(c.user)) }));
+  const filtered = visibleMsgs.filter((m) => cat === "All" || m.category === cat);
   const uMsgs = (code: string) => msgs.filter((m) => m.user === code);
   const uCmts = (code: string) =>
     msgs.flatMap((m) => m.comments.filter((c) => c.user === code).map((c) => ({ ...c, onMsg: m.content })));
@@ -904,6 +931,27 @@ export default function Qvintess() {
                   {profUser === myCode && (
                     <div style={{ fontFamily: "monospace", fontSize: 10, color: "#00e5c4", background: "rgba(0,229,196,0.08)", padding: "3px 10px", borderRadius: 20, display: "inline-block", marginBottom: 12 }}>
                       ● {t("You", "आप")}
+                    </div>
+                  )}
+                  {profUser !== myCode && (
+                    <div style={{ marginBottom: 12 }}>
+                      <button
+                        onClick={() => toggleMute(profUser)}
+                        style={{
+                          fontFamily: "monospace",
+                          fontSize: 11,
+                          padding: "6px 14px",
+                          borderRadius: 20,
+                          border: `1px solid ${muted.has(profUser) ? "#ff5b7a" : "rgba(255,255,255,0.15)"}`,
+                          color: muted.has(profUser) ? "#ff5b7a" : "#b0b4c0",
+                          background: "none",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {muted.has(profUser)
+                          ? "🔇 " + t("Unmute", "Unmute करें")
+                          : "🔕 " + t("Mute", "Mute करें")}
+                      </button>
                     </div>
                   )}
                   <div style={{ display: "flex", gap: 24, justifyContent: "center" }}>
