@@ -67,6 +67,9 @@ export default function Qvintess() {
   const [newCmt, setNewCmt] = useState("");
   const [liked, setLiked] = useState<Set<number>>(new Set());
   const [showPost, setShowPost] = useState(false);
+  const [reportFor, setReportFor] = useState<number | null>(null);
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reported, setReported] = useState<Set<number>>(new Set());
   const [feedLoading, setFeedLoading] = useState(false);
   const cinRef = useRef<HTMLInputElement | null>(null);
 
@@ -164,6 +167,22 @@ export default function Qvintess() {
     }
     let cancelled = false;
     (async () => {
+      // Banned check: if this account has been flagged, sign out immediately.
+      const { data: banRow } = await supabase
+        .from("profiles")
+        .select("banned")
+        .eq("id", session.user.id)
+        .maybeSingle();
+      if (!cancelled && banRow?.banned) {
+        window.alert(
+          t(
+            "This account has been banned for repeated reports.",
+            "बार-बार reports के कारण यह account ban कर दिया गया है।",
+          ),
+        );
+        await supabase.auth.signOut();
+        return;
+      }
       const code = await ensureProfile(session.user.id);
       if (!cancelled && code) setMyCode(code);
     })();
@@ -360,6 +379,80 @@ export default function Qvintess() {
       setActivMsg(null);
       setPage("feed");
     }
+  };
+
+  const REPORT_DELETE_THRESHOLD = 1000;
+  const REPORT_BAN_THRESHOLD = 100000;
+
+  const reportPost = async (id: number, reason: "Spam" | "Inappropriate" | "Harassment") => {
+    if (!session) return;
+    const post = msgs.find((m) => m.id === id);
+    if (!post) {
+      setReportFor(null);
+      return;
+    }
+    if (post.user_id === session.user.id) {
+      window.alert(t("You can't report your own post.", "आप अपनी post report नहीं कर सकते।"));
+      setReportFor(null);
+      return;
+    }
+    if (reported.has(id)) {
+      window.alert(t("You've already reported this post.", "आप यह post पहले ही report कर चुके हैं।"));
+      setReportFor(null);
+      return;
+    }
+    setReportBusy(true);
+    const { error } = await supabase.from("reports").insert({
+      post_id: id,
+      post_owner_id: post.user_id,
+      reporter_id: session.user.id,
+      reason,
+    });
+    if (error) {
+      // Unique violation = already reported. Treat as success.
+      const dup = error.code === "23505" || /duplicate/i.test(error.message);
+      if (!dup) {
+        setReportBusy(false);
+        setReportFor(null);
+        console.error("[qvintess] report failed:", error);
+        window.alert(t("Could not report: ", "Report नहीं हुआ: ") + error.message);
+        return;
+      }
+    }
+    setReported((p) => {
+      const n = new Set(p);
+      n.add(id);
+      return n;
+    });
+    setReportFor(null);
+    setReportBusy(false);
+
+    // Threshold checks (best-effort; race conditions are acceptable here).
+    const { count: postCount } = await supabase
+      .from("reports")
+      .select("id", { count: "exact", head: true })
+      .eq("post_id", id);
+    if ((postCount ?? 0) >= REPORT_DELETE_THRESHOLD) {
+      await supabase.from("comments").delete().eq("post_id", id);
+      await supabase.from("posts").delete().eq("id", id);
+      setMsgs((p) => p.filter((m) => m.id !== id));
+      if (activMsg?.id === id) {
+        setActivMsg(null);
+        setPage("feed");
+      }
+    }
+
+    const { count: ownerCount } = await supabase
+      .from("reports")
+      .select("id", { count: "exact", head: true })
+      .eq("post_owner_id", post.user_id);
+    if ((ownerCount ?? 0) >= REPORT_BAN_THRESHOLD) {
+      await supabase.from("profiles").update({ banned: true }).eq("id", post.user_id);
+      // Remove all of their posts from the local feed view.
+      setMsgs((p) => p.filter((m) => m.user_id !== post.user_id));
+    }
+
+    window.alert(t("Thanks. Report submitted.", "धन्यवाद। Report भेज दी गई।"));
   };
 
   const postMsg = async () => {
@@ -636,6 +729,15 @@ export default function Qvintess() {
                         {liked.has(m.id) ? "♥" : "♡"} {m.likes}
                       </button>
                       <span style={styles.act} onClick={() => goDetail(m)}>💬 {m.comments.length} {t("replies", "जवाब")}</span>
+                      {session?.user.id !== m.user_id && (
+                        <button
+                          style={{ ...styles.act, color: reported.has(m.id) ? "#ff5b7a" : "#5a6070", marginLeft: "auto", background: "none", border: "none", cursor: "pointer" }}
+                          onClick={(e) => { e.stopPropagation(); setReportFor(m.id); }}
+                          title={t("Report", "Report")}
+                        >
+                          ⚑
+                        </button>
+                      )}
                       {session?.user.id === m.user_id && (
                         <button
                           style={{ ...styles.act, color: "#5a6070", marginLeft: "auto", background: "none", border: "none", cursor: "pointer" }}
@@ -671,6 +773,49 @@ export default function Qvintess() {
           </>
         )}
 
+        {reportFor !== null && (
+          <div style={styles.ov} onClick={() => !reportBusy && setReportFor(null)}>
+            <div style={styles.sh} onClick={(e) => e.stopPropagation()}>
+              <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 16, display: "flex", justifyContent: "space-between" }}>
+                <span>{t("Report this post", "इस post को report करें")}</span>
+                <button
+                  style={{ background: "none", border: "none", color: "#5a6070", fontSize: 20, cursor: "pointer" }}
+                  onClick={() => !reportBusy && setReportFor(null)}
+                >
+                  ✕
+                </button>
+              </div>
+              <div style={{ fontFamily: "monospace", fontSize: 11, color: "#5a6070", marginBottom: 12 }}>
+                {t("Choose a reason:", "कारण चुनें:")}
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {(["Spam", "Inappropriate", "Harassment"] as const).map((r) => (
+                  <button
+                    key={r}
+                    disabled={reportBusy}
+                    style={{
+                      padding: "12px 14px",
+                      borderRadius: 10,
+                      border: "1px solid rgba(255,255,255,0.07)",
+                      background: "rgba(255,255,255,0.03)",
+                      color: "#e8eaf0",
+                      fontSize: 14,
+                      textAlign: "left",
+                      cursor: reportBusy ? "default" : "pointer",
+                      opacity: reportBusy ? 0.5 : 1,
+                    }}
+                    onClick={() => reportPost(reportFor, r)}
+                  >
+                    {r === "Spam" && t("Spam", "Spam")}
+                    {r === "Inappropriate" && t("Inappropriate", "अनुचित")}
+                    {r === "Harassment" && t("Harassment", "उत्पीड़न")}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
         {page === "detail" && activMsg && (
           <>
             <nav style={styles.nav}>
@@ -691,6 +836,15 @@ export default function Qvintess() {
                     {liked.has(activMsg.id) ? "♥" : "♡"} {activMsg.likes}
                   </button>
                   <span style={styles.act}>💬 {activMsg.comments.length} {t("replies", "जवाब")}</span>
+                  {session?.user.id !== activMsg.user_id && (
+                    <button
+                      style={{ ...styles.act, color: reported.has(activMsg.id) ? "#ff5b7a" : "#5a6070", marginLeft: "auto", background: "none", border: "none", cursor: "pointer" }}
+                      onClick={() => setReportFor(activMsg.id)}
+                      title={t("Report", "Report")}
+                    >
+                      ⚑
+                    </button>
+                  )}
                   {session?.user.id === activMsg.user_id && (
                     <button
                       style={{ ...styles.act, color: "#5a6070", marginLeft: "auto", background: "none", border: "none", cursor: "pointer" }}

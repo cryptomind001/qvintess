@@ -122,3 +122,33 @@ create policy "likes_insert_self" on public.likes
 drop policy if exists "likes_delete_self" on public.likes;
 create policy "likes_delete_self" on public.likes
   for delete using (auth.uid() = user_id);
+
+-- 6. Reports & moderation ---------------------------------------------------
+
+-- Add a `banned` flag on profiles so banned users get signed out on next load.
+alter table public.profiles
+  add column if not exists banned boolean not null default false;
+
+create table if not exists public.reports (
+  id bigserial primary key,
+  post_id bigint not null references public.posts(id) on delete cascade,
+  post_owner_id uuid not null references auth.users(id) on delete cascade,
+  reporter_id uuid not null references auth.users(id) on delete cascade,
+  reason text not null check (reason in ('Spam','Inappropriate','Harassment')),
+  created_at timestamptz not null default now(),
+  unique (post_id, reporter_id)
+);
+
+create index if not exists reports_post_id_idx on public.reports (post_id);
+create index if not exists reports_post_owner_idx on public.reports (post_owner_id);
+
+alter table public.reports enable row level security;
+
+drop policy if exists "reports_insert_self" on public.reports;
+create policy "reports_insert_self" on public.reports
+  for insert with check (auth.uid() = reporter_id);
+
+-- Anyone signed in can read counts (we only ever query counts, not contents).
+drop policy if exists "reports_select_all" on public.reports;
+create policy "reports_select_all" on public.reports
+  for select using (true);
