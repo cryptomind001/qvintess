@@ -412,10 +412,11 @@ export default function Qvintess() {
       return;
     }
     setReportBusy(true);
+    // The DB check constraint expects lowercase reason values.
     const { error } = await supabase.from("reports").insert({
       post_id: id,
       reporter_id: session.user.id,
-      reason,
+      reason: reason.toLowerCase(),
     });
     if (error) {
       // Unique violation = already reported. Treat as success.

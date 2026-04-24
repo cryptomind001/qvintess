@@ -134,7 +134,7 @@ create table if not exists public.reports (
   post_id bigint not null references public.posts(id) on delete cascade,
   post_owner_id uuid not null references auth.users(id) on delete cascade,
   reporter_id uuid not null references auth.users(id) on delete cascade,
-  reason text not null check (reason in ('Spam','Inappropriate','Harassment')),
+  reason text not null check (reason in ('spam','inappropriate','harassment')),
   created_at timestamptz not null default now(),
   unique (post_id, reporter_id)
 );
