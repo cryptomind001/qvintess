@@ -220,19 +220,21 @@ export default function Qvintess() {
   const loadFeed = useCallback(async () => {
     if (!session) return;
     setFeedLoading(true);
-    const [postsRes, commentsRes] = await Promise.all([
+    const [postsRes, commentsRes, likesRes] = await Promise.all([
       supabase
         .from("posts")
-        .select("id, user_id, user_code, content, category, likes, created_at")
+        .select("id, user_id, user_code, content, category, created_at")
         .order("created_at", { ascending: false }),
       supabase
         .from("comments")
         .select("id, post_id, user_code, content, created_at")
         .order("created_at", { ascending: true }),
+      supabase.from("likes").select("post_id, user_id"),
     ]);
 
     if (postsRes.error) console.error("[qvintess] load posts failed:", postsRes.error);
     if (commentsRes.error) console.error("[qvintess] load comments failed:", commentsRes.error);
+    if (likesRes.error) console.error("[qvintess] load likes failed:", likesRes.error);
 
     const commentsByPost = new Map<number, Comment[]>();
     for (const c of (commentsRes.data ?? []) as Array<{
@@ -253,13 +255,19 @@ export default function Qvintess() {
       commentsByPost.set(c.post_id, arr);
     }
 
+    const likesByPost = new Map<number, number>();
+    const likedByMe = new Set<number>();
+    for (const row of (likesRes.data ?? []) as Array<{ post_id: number; user_id: string }>) {
+      likesByPost.set(row.post_id, (likesByPost.get(row.post_id) ?? 0) + 1);
+      if (row.user_id === session.user.id) likedByMe.add(row.post_id);
+    }
+
     const built: Msg[] = ((postsRes.data ?? []) as Array<{
       id: number;
       user_id: string | null;
       user_code: string | null;
       content: string;
       category: string;
-      likes: number | null;
       created_at: string;
     }>).map((p) => ({
       id: p.id,
@@ -267,13 +275,13 @@ export default function Qvintess() {
       user: p.user_code ?? "USER??",
       content: p.content,
       category: p.category,
-      likes: p.likes ?? 0,
+      likes: likesByPost.get(p.id) ?? 0,
       time: fmtTime(p.created_at),
       comments: commentsByPost.get(p.id) ?? [],
     }));
 
     setMsgs(built);
-    // No per-user like tracking in schema — keep liked set as session-local.
+    setLiked(likedByMe);
     setFeedLoading(false);
   }, [session]);
 
@@ -320,29 +328,30 @@ export default function Qvintess() {
   const toggleLike = async (id: number) => {
     if (!session) return;
     const was = liked.has(id);
-    // optimistic
+
+    // Optimistic UI: flip the heart and bump count by ±1, clamped at 0.
     setLiked((p) => {
       const n = new Set(p);
       if (was) n.delete(id);
       else n.add(id);
       return n;
     });
-    setMsgs((p) => p.map((m) => (m.id === id ? { ...m, likes: was ? m.likes - 1 : m.likes + 1 } : m)));
+    setMsgs((p) =>
+      p.map((m) => (m.id === id ? { ...m, likes: Math.max(0, was ? m.likes - 1 : m.likes + 1) } : m)),
+    );
     if (activMsg?.id === id)
-      setActivMsg((p) => (p ? { ...p, likes: was ? p.likes - 1 : p.likes + 1 } : p));
+      setActivMsg((p) => (p ? { ...p, likes: Math.max(0, was ? p.likes - 1 : p.likes + 1) } : p));
 
-    // Schema stores the like count directly on posts.likes (no join table).
-    const current = msgs.find((m) => m.id === id)?.likes ?? 0;
-    const next = Math.max(0, was ? current - 1 : current + 1);
-    const { error } = await supabase
-      .from("posts")
-      .update({ likes: next })
-      .eq("id", id);
-    if (error) {
-      console.error("[qvintess] like update failed:", error);
-      window.alert(
-        t("Could not update like: ", "Like update नहीं हुआ: ") + error.message,
-      );
+    // Persist via the likes join table: one row per (post, user).
+    const op = was
+      ? supabase.from("likes").delete().eq("post_id", id).eq("user_id", session.user.id)
+      : supabase.from("likes").insert({ post_id: id, user_id: session.user.id });
+    const { error } = await op;
+    // 23505 = duplicate key, e.g. user already liked. Treat as success.
+    const benign = error && (error.code === "23505" || /duplicate/i.test(error.message));
+    if (error && !benign) {
+      console.error("[qvintess] like toggle failed:", error);
+      window.alert(t("Could not update like: ", "Like update नहीं हुआ: ") + error.message);
       // Revert optimistic state.
       setLiked((p) => {
         const n = new Set(p);
@@ -350,8 +359,22 @@ export default function Qvintess() {
         else n.delete(id);
         return n;
       });
-      loadFeed();
+      setMsgs((p) =>
+        p.map((m) => (m.id === id ? { ...m, likes: Math.max(0, was ? m.likes + 1 : m.likes - 1) } : m)),
+      );
+      if (activMsg?.id === id)
+        setActivMsg((p) => (p ? { ...p, likes: Math.max(0, was ? p.likes + 1 : p.likes - 1) } : p));
+      return;
     }
+
+    // Reconcile with the authoritative count from the DB.
+    const { count } = await supabase
+      .from("likes")
+      .select("post_id", { count: "exact", head: true })
+      .eq("post_id", id);
+    const real = Math.max(0, count ?? 0);
+    setMsgs((p) => p.map((m) => (m.id === id ? { ...m, likes: real } : m)));
+    if (activMsg?.id === id) setActivMsg((p) => (p ? { ...p, likes: real } : p));
   };
 
   const deletePost = async (id: number) => {
@@ -494,8 +517,8 @@ export default function Qvintess() {
 
     const { data, error } = await supabase
       .from("posts")
-      .insert({ user_id: session.user.id, user_code: code, content, category, likes: 0 })
-      .select("id, user_id, user_code, content, category, likes, created_at")
+      .insert({ user_id: session.user.id, user_code: code, content, category })
+      .select("id, user_id, user_code, content, category, created_at")
       .single();
 
     if (error || !data) {
@@ -515,7 +538,7 @@ export default function Qvintess() {
       user: data.user_code ?? code,
       content: data.content,
       category: data.category,
-      likes: data.likes ?? 0,
+      likes: 0,
       time: "just now",
       comments: [],
     };
