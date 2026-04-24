@@ -152,3 +152,56 @@ create policy "reports_insert_self" on public.reports
 drop policy if exists "reports_select_all" on public.reports;
 create policy "reports_select_all" on public.reports
   for select using (true);
+
+-- 7. Notifications & follows ------------------------------------------------
+
+create table if not exists public.notifications (
+  id bigserial primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  actor_user_id uuid references auth.users(id) on delete set null,
+  actor_user_code text,
+  post_id bigint references public.posts(id) on delete cascade,
+  comment_id bigint references public.comments(id) on delete cascade,
+  type text not null,
+  snippet text,
+  read boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists notifications_user_id_idx
+  on public.notifications (user_id, created_at desc);
+
+alter table public.notifications enable row level security;
+
+drop policy if exists "notifications_select_self" on public.notifications;
+create policy "notifications_select_self" on public.notifications
+  for select using (auth.uid() = user_id);
+
+drop policy if exists "notifications_update_self" on public.notifications;
+create policy "notifications_update_self" on public.notifications
+  for update using (auth.uid() = user_id);
+
+drop policy if exists "notifications_insert_actor" on public.notifications;
+create policy "notifications_insert_actor" on public.notifications
+  for insert with check (auth.uid() = actor_user_id);
+
+create table if not exists public.follows (
+  follower_id uuid not null references auth.users(id) on delete cascade,
+  following_code text not null,
+  created_at timestamptz not null default now(),
+  primary key (follower_id, following_code)
+);
+
+alter table public.follows enable row level security;
+
+drop policy if exists "follows_select_self" on public.follows;
+create policy "follows_select_self" on public.follows
+  for select using (auth.uid() = follower_id);
+
+drop policy if exists "follows_insert_self" on public.follows;
+create policy "follows_insert_self" on public.follows
+  for insert with check (auth.uid() = follower_id);
+
+drop policy if exists "follows_delete_self" on public.follows;
+create policy "follows_delete_self" on public.follows
+  for delete using (auth.uid() = follower_id);

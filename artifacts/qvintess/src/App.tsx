@@ -55,11 +55,12 @@ export default function Qvintess() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
 
-  const [page, setPage] = useState<"feed" | "detail" | "profile">("feed");
+  type Page = "feed" | "detail" | "profile" | "notifications" | "settings";
+  const [page, setPage] = useState<Page>("feed");
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [activMsg, setActivMsg] = useState<Msg | null>(null);
   const [profUser, setProfUser] = useState<string | null>(null);
-  const [prevPage, setPrevPage] = useState<"feed" | "detail" | "profile">("feed");
+  const [prevPage, setPrevPage] = useState<Page>("feed");
   const [cat, setCat] = useState<string>("All");
   const [lang, setLang] = useState<"EN" | "HI">("EN");
   const [newPost, setNewPost] = useState("");
@@ -71,6 +72,18 @@ export default function Qvintess() {
   const [reportBusy, setReportBusy] = useState(false);
   const [reported, setReported] = useState<Set<number>>(new Set());
   const [menuFor, setMenuFor] = useState<number | null>(null);
+  type Notif = {
+    id: number;
+    actor_user_code: string | null;
+    post_id: number | null;
+    snippet: string | null;
+    type: string;
+    read: boolean;
+    created_at: string;
+  };
+  const [notifs, setNotifs] = useState<Notif[]>([]);
+  const [follows, setFollows] = useState<Set<string>>(new Set());
+  const [newFollow, setNewFollow] = useState("");
   const [muted, setMuted] = useState<Set<string>>(() => {
     if (typeof window === "undefined") return new Set();
     try {
@@ -289,6 +302,44 @@ export default function Qvintess() {
     if (session) loadFeed();
   }, [session, loadFeed]);
 
+  const loadNotifs = useCallback(async () => {
+    if (!session) return;
+    const { data, error } = await supabase
+      .from("notifications")
+      .select("id, actor_user_code, post_id, snippet, type, read, created_at")
+      .eq("user_id", session.user.id)
+      .order("created_at", { ascending: false })
+      .limit(200);
+    if (error) {
+      console.error("[qvintess] load notifications failed:", error);
+      return;
+    }
+    setNotifs((data ?? []) as Notif[]);
+  }, [session]);
+
+  const loadFollows = useCallback(async () => {
+    if (!session) return;
+    const { data, error } = await supabase
+      .from("follows")
+      .select("following_code")
+      .eq("follower_id", session.user.id);
+    if (error) {
+      console.error("[qvintess] load follows failed:", error);
+      return;
+    }
+    setFollows(new Set((data ?? []).map((r: { following_code: string }) => r.following_code)));
+  }, [session]);
+
+  useEffect(() => {
+    if (!session) {
+      setNotifs([]);
+      setFollows(new Set());
+      return;
+    }
+    loadNotifs();
+    loadFollows();
+  }, [session, loadNotifs, loadFollows]);
+
   // ---------- Auth actions ----------
   const signInWithGoogle = async () => {
     setAuthError(null);
@@ -318,7 +369,7 @@ export default function Qvintess() {
     setActivMsg(m);
     setPage("detail");
   };
-  const goProfile = (code: string, from?: "feed" | "detail" | "profile") => {
+  const goProfile = (code: string, from?: Page) => {
     setProfUser(code);
     setPrevPage(from || "feed");
     setPage("profile");
@@ -585,6 +636,20 @@ export default function Qvintess() {
     };
     const upd: Msg = { ...activMsg, comments: [...activMsg.comments, c] };
     setActivMsg(upd);
+
+    // Notify post owner (skip when replying to your own post).
+    if (activMsg.user_id && activMsg.user_id !== session.user.id) {
+      const { error: nErr } = await supabase.from("notifications").insert({
+        user_id: activMsg.user_id,
+        actor_user_id: session.user.id,
+        actor_user_code: code,
+        post_id: activMsg.id,
+        comment_id: data.id,
+        type: "reply",
+        snippet: content.slice(0, 140),
+      });
+      if (nErr) console.error("[qvintess] notification insert failed:", nErr);
+    }
     setMsgs((p) => p.map((m) => (m.id === activMsg.id ? upd : m)));
   };
 
@@ -620,6 +685,91 @@ export default function Qvintess() {
     setMenuFor(null);
   };
 
+  const markNotifRead = async (id: number) => {
+    setNotifs((p) => p.map((n) => (n.id === id ? { ...n, read: true } : n)));
+    const { error } = await supabase
+      .from("notifications")
+      .update({ read: true })
+      .eq("id", id);
+    if (error) console.error("[qvintess] mark read failed:", error);
+  };
+
+  const markAllNotifsRead = async () => {
+    if (!session) return;
+    const ids = notifs.filter((n) => !n.read).map((n) => n.id);
+    if (ids.length === 0) return;
+    setNotifs((p) => p.map((n) => ({ ...n, read: true })));
+    const { error } = await supabase
+      .from("notifications")
+      .update({ read: true })
+      .in("id", ids);
+    if (error) console.error("[qvintess] mark all read failed:", error);
+  };
+
+  const openNotification = async (n: Notif) => {
+    if (!n.read) await markNotifRead(n.id);
+    if (n.post_id) {
+      const m = msgs.find((x) => x.id === n.post_id);
+      if (m) {
+        setActivMsg(m);
+        setPrevPage("notifications");
+        setPage("detail");
+      }
+    }
+  };
+
+  const addFollow = async (raw: string) => {
+    if (!session) return;
+    const code = raw.trim().toUpperCase();
+    if (!code) return;
+    if (!/^USER[0-9A-Z]+$/.test(code)) {
+      window.alert(t("Enter a valid code like USER01.", "USER01 जैसा सही code डालें।"));
+      return;
+    }
+    if (code === myCode) {
+      window.alert(t("You can't follow yourself.", "आप खुद को follow नहीं कर सकते।"));
+      return;
+    }
+    if (follows.has(code)) {
+      setNewFollow("");
+      return;
+    }
+    setFollows((p) => new Set(p).add(code));
+    setNewFollow("");
+    const { error } = await supabase.from("follows").insert({
+      follower_id: session.user.id,
+      following_code: code,
+    });
+    if (error && error.code !== "23505") {
+      console.error("[qvintess] follow insert failed:", error);
+      window.alert(t("Could not follow: ", "Follow नहीं हुआ: ") + error.message);
+      setFollows((p) => {
+        const n = new Set(p);
+        n.delete(code);
+        return n;
+      });
+    }
+  };
+
+  const removeFollow = async (code: string) => {
+    if (!session) return;
+    setFollows((p) => {
+      const n = new Set(p);
+      n.delete(code);
+      return n;
+    });
+    const { error } = await supabase
+      .from("follows")
+      .delete()
+      .eq("follower_id", session.user.id)
+      .eq("following_code", code);
+    if (error) {
+      console.error("[qvintess] unfollow failed:", error);
+      window.alert(t("Could not unfollow: ", "Unfollow नहीं हुआ: ") + error.message);
+      loadFollows();
+    }
+  };
+
   const toggleMute = (code: string) => {
     if (!code || code === myCode) return;
     setMuted((p) => {
@@ -634,6 +784,11 @@ export default function Qvintess() {
       return n;
     });
   };
+
+  const visibleNotifs = notifs.filter(
+    (n) => follows.size === 0 || (n.actor_user_code && follows.has(n.actor_user_code)),
+  );
+  const unreadCount = visibleNotifs.filter((n) => !n.read).length;
 
   const visibleMsgs = msgs
     .filter((m) => !muted.has(m.user))
@@ -834,6 +989,45 @@ export default function Qvintess() {
           <>
             <nav style={styles.nav}>
               <span style={styles.logo}>Qvintess</span>
+              <button
+                style={{ ...styles.lbtn, position: "relative", padding: "6px 10px" }}
+                onClick={() => { setPrevPage("feed"); setPage("notifications"); }}
+                title={t("Notifications", "Notifications")}
+                aria-label={t("Notifications", "Notifications")}
+              >
+                🔔
+                {unreadCount > 0 && (
+                  <span
+                    style={{
+                      position: "absolute",
+                      top: -4,
+                      right: -4,
+                      minWidth: 16,
+                      height: 16,
+                      padding: "0 4px",
+                      borderRadius: 10,
+                      background: "#ff3b5b",
+                      color: "#fff",
+                      fontSize: 10,
+                      fontWeight: 700,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      lineHeight: 1,
+                    }}
+                  >
+                    {unreadCount > 99 ? "99+" : unreadCount}
+                  </span>
+                )}
+              </button>
+              <button
+                style={styles.lbtn}
+                onClick={() => { setPrevPage("feed"); setPage("settings"); }}
+                title={t("Settings", "Settings")}
+                aria-label={t("Settings", "Settings")}
+              >
+                ⚙
+              </button>
               <button style={styles.lbtn} onClick={() => setLang((l) => (l === "EN" ? "HI" : "EN"))}>{lang}</button>
               <button style={styles.lbtn} onClick={signOut}>{t("Out", "बाहर")}</button>
               <span style={styles.chip} onClick={() => myCode && goProfile(myCode, "feed")}>{myCode ?? "…"}</span>
@@ -1103,6 +1297,181 @@ export default function Qvintess() {
             </>
           );
         })()}
+
+        {page === "notifications" && (
+          <>
+            <nav style={styles.nav}>
+              <button style={styles.back} onClick={() => setPage(prevPage)}>←</button>
+              <span style={{ ...styles.logo, fontSize: 15 }}>{t("Notifications", "Notifications")}</span>
+              <button
+                style={{ ...styles.lbtn, opacity: unreadCount > 0 ? 1 : 0.4 }}
+                onClick={markAllNotifsRead}
+                disabled={unreadCount === 0}
+              >
+                {t("Read all", "सब read")}
+              </button>
+            </nav>
+            <div style={{ paddingBottom: 40 }}>
+              {follows.size > 0 && (
+                <div style={{ padding: "10px 16px", fontFamily: "monospace", fontSize: 11, color: "#00e5c4", borderBottom: "1px solid rgba(255,255,255,0.07)", background: "rgba(0,229,196,0.05)" }}>
+                  ⚙ {t("Filtered to ", "Filter: ")}{follows.size}{t(" followed user(s)", " follow किए users")}
+                </div>
+              )}
+              {visibleNotifs.length === 0 ? (
+                <p style={{ padding: 48, textAlign: "center", fontFamily: "monospace", fontSize: 12, color: "#5a6070" }}>
+                  {follows.size > 0
+                    ? t("No notifications from followed users.", "Follow किए users से कोई notification नहीं।")
+                    : t("No notifications yet.", "अभी कोई notification नहीं।")}
+                </p>
+              ) : (
+                visibleNotifs.map((n) => (
+                  <div
+                    key={n.id}
+                    onClick={() => openNotification(n)}
+                    style={{
+                      display: "flex",
+                      alignItems: "flex-start",
+                      gap: 12,
+                      padding: "14px 16px",
+                      borderBottom: "1px solid rgba(255,255,255,0.07)",
+                      background: n.read ? "transparent" : "rgba(91,140,255,0.06)",
+                      cursor: "pointer",
+                      position: "relative",
+                    }}
+                  >
+                    {!n.read && (
+                      <span
+                        style={{
+                          position: "absolute",
+                          left: 6,
+                          top: "50%",
+                          transform: "translateY(-50%)",
+                          width: 6,
+                          height: 6,
+                          borderRadius: "50%",
+                          background: "#5b8cff",
+                        }}
+                      />
+                    )}
+                    <span style={{ fontSize: 18 }}>💬</span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 13, color: "#e8eaf0", lineHeight: 1.5 }}>
+                        <span style={{ ...styles.uc, fontSize: 12 }}>{n.actor_user_code ?? "USER??"}</span>
+                        <span style={{ color: "#b0b4c0" }}>
+                          {" "}
+                          {t("replied to your post", "ने आपकी post पर reply किया")}
+                        </span>
+                      </div>
+                      {n.snippet && (
+                        <div style={{ fontSize: 12, color: "#5a6070", marginTop: 4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          "{n.snippet}"
+                        </div>
+                      )}
+                      <div style={{ fontSize: 10, color: "#5a6070", fontFamily: "monospace", marginTop: 4 }}>
+                        {fmtTime(n.created_at)}
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </>
+        )}
+
+        {page === "settings" && (
+          <>
+            <nav style={styles.nav}>
+              <button style={styles.back} onClick={() => setPage(prevPage)}>←</button>
+              <span style={{ ...styles.logo, fontSize: 15 }}>{t("Settings", "Settings")}</span>
+              <button style={styles.lbtn} onClick={() => setLang((l) => (l === "EN" ? "HI" : "EN"))}>{lang}</button>
+            </nav>
+            <div style={{ paddingBottom: 40 }}>
+              <div style={{ padding: "16px 16px 8px", fontFamily: "monospace", fontSize: 10, textTransform: "uppercase", letterSpacing: 2, color: "#5a6070" }}>
+                🔔 {t("Notification filter", "Notification filter")}
+              </div>
+              <div style={{ padding: "0 16px 12px", fontSize: 12, color: "#b0b4c0", lineHeight: 1.6 }}>
+                {follows.size === 0
+                  ? t(
+                      "You'll get notifications from everyone. Follow specific users below to receive notifications only from them.",
+                      "अभी सब users से notifications आएंगी। नीचे specific users follow करके सिर्फ उनकी notifications पाएं।",
+                    )
+                  : t(
+                      "You'll only get notifications from the users below. Remove all to receive notifications from everyone.",
+                      "सिर्फ नीचे दिए users की notifications आएंगी। सब हटा दें तो सबकी आएंगी।",
+                    )}
+              </div>
+              <div style={{ padding: "0 16px 16px", display: "flex", gap: 8 }}>
+                <input
+                  value={newFollow}
+                  onChange={(e) => setNewFollow(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && addFollow(newFollow)}
+                  placeholder="USER01"
+                  style={{
+                    flex: 1,
+                    padding: "10px 12px",
+                    background: "rgba(255,255,255,0.04)",
+                    border: "1px solid rgba(255,255,255,0.08)",
+                    borderRadius: 8,
+                    color: "#e8eaf0",
+                    fontFamily: "monospace",
+                    fontSize: 13,
+                  }}
+                />
+                <button
+                  onClick={() => addFollow(newFollow)}
+                  style={{
+                    padding: "10px 16px",
+                    borderRadius: 8,
+                    border: "none",
+                    background: "#5b8cff",
+                    color: "#fff",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  {t("Follow", "Follow")}
+                </button>
+              </div>
+              <div style={{ padding: "0 16px", fontFamily: "monospace", fontSize: 10, textTransform: "uppercase", letterSpacing: 2, color: "#5a6070", marginBottom: 8 }}>
+                {t("Following", "Follow किए")} · {follows.size}
+              </div>
+              {follows.size === 0 ? (
+                <p style={{ padding: "12px 16px 32px", fontSize: 12, color: "#5a6070", fontFamily: "monospace" }}>
+                  {t("Not following anyone — receiving from all users.", "किसी को follow नहीं — सब से notifications आ रही हैं।")}
+                </p>
+              ) : (
+                Array.from(follows).sort().map((code) => (
+                  <div
+                    key={code}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      padding: "12px 16px",
+                      borderBottom: "1px solid rgba(255,255,255,0.07)",
+                    }}
+                  >
+                    <span style={{ ...styles.uc, fontSize: 13 }}>{code}</span>
+                    <button
+                      onClick={() => removeFollow(code)}
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: 6,
+                        border: "1px solid rgba(255,91,122,0.3)",
+                        background: "none",
+                        color: "#ff5b7a",
+                        fontSize: 11,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {t("Unfollow", "Unfollow")}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </>
+        )}
       </div>
     </>
   );
