@@ -70,6 +70,7 @@ export default function Qvintess() {
   const [reportFor, setReportFor] = useState<number | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [reported, setReported] = useState<Set<number>>(new Set());
+  const [menuFor, setMenuFor] = useState<number | null>(null);
   const [muted, setMuted] = useState<Set<string>>(() => {
     if (typeof window === "undefined") return new Set();
     try {
@@ -555,6 +556,37 @@ export default function Qvintess() {
   };
 
   // ---------- Derived ----------
+  const copyPostText = async (id: number) => {
+    const m = msgs.find((x) => x.id === id);
+    if (!m) return;
+    try {
+      await navigator.clipboard.writeText(m.content);
+      window.alert(t("Copied to clipboard.", "Clipboard पर copy हो गया।"));
+    } catch {
+      window.alert(t("Copy failed.", "Copy नहीं हुआ।"));
+    }
+    setMenuFor(null);
+  };
+
+  const sharePost = async (id: number) => {
+    const m = msgs.find((x) => x.id === id);
+    if (!m) return;
+    const url = `${window.location.origin}${window.location.pathname}#post-${id}`;
+    const text = `${m.user}: ${m.content}`;
+    try {
+      const nav = navigator as Navigator & { share?: (d: { title?: string; text?: string; url?: string }) => Promise<void> };
+      if (nav.share) {
+        await nav.share({ title: "Qvintess", text, url });
+      } else {
+        await navigator.clipboard.writeText(url);
+        window.alert(t("Link copied to clipboard.", "Link clipboard पर copy हो गया।"));
+      }
+    } catch {
+      // user cancelled or share failed; do nothing
+    }
+    setMenuFor(null);
+  };
+
   const toggleMute = (code: string) => {
     if (!code || code === myCode) return;
     setMuted((p) => {
@@ -699,6 +731,67 @@ export default function Qvintess() {
   }
 
   // ---------- Render: app ----------
+  const PostMenu = ({ post }: { post: Msg }) => {
+    const isOwner = session?.user.id === post.user_id;
+    const item = (
+      label: string,
+      icon: string,
+      onClick: () => void,
+      danger?: boolean,
+    ) => (
+      <button
+        onClick={(e) => { e.stopPropagation(); onClick(); }}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          width: "100%",
+          padding: "11px 14px",
+          background: "none",
+          border: "none",
+          color: danger ? "#ff5b7a" : "#e8eaf0",
+          fontSize: 14,
+          textAlign: "left",
+          cursor: "pointer",
+        }}
+        onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.05)")}
+        onMouseLeave={(e) => (e.currentTarget.style.background = "none")}
+      >
+        <span style={{ fontSize: 15, width: 18, textAlign: "center" }}>{icon}</span>
+        <span>{label}</span>
+      </button>
+    );
+    return (
+      <>
+        <div
+          style={{ position: "fixed", inset: 0, zIndex: 40 }}
+          onClick={(e) => { e.stopPropagation(); setMenuFor(null); }}
+        />
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: "absolute",
+            top: "calc(100% + 6px)",
+            right: 0,
+            minWidth: 200,
+            background: "#12151c",
+            border: "1px solid rgba(255,255,255,0.08)",
+            borderRadius: 10,
+            boxShadow: "0 10px 30px rgba(0,0,0,0.5)",
+            padding: "6px 0",
+            zIndex: 50,
+            overflow: "hidden",
+          }}
+        >
+          {item(t("Copy text", "Text copy करें"), "📋", () => copyPostText(post.id))}
+          {item(t("Share link", "Link share करें"), "🔗", () => sharePost(post.id))}
+          {!isOwner && item(t("Report post", "Post report करें"), "⚑", () => { setMenuFor(null); setReportFor(post.id); })}
+          {isOwner && item(t("Delete post", "Post delete करें"), "🗑", () => { setMenuFor(null); deletePost(post.id); }, true)}
+        </div>
+      </>
+    );
+  };
+
   return (
     <>
       <style>{`${FONT} *{box-sizing:border-box;margin:0;padding:0} body{background:#080a0f}`}</style>
@@ -756,24 +849,17 @@ export default function Qvintess() {
                         {liked.has(m.id) ? "♥" : "♡"} {m.likes}
                       </button>
                       <span style={styles.act} onClick={() => goDetail(m)}>💬 {m.comments.length} {t("replies", "जवाब")}</span>
-                      {session?.user.id !== m.user_id && (
+                      <div style={{ marginLeft: "auto", position: "relative" }}>
                         <button
-                          style={{ ...styles.act, color: reported.has(m.id) ? "#ff5b7a" : "#5a6070", marginLeft: "auto", background: "none", border: "none", cursor: "pointer" }}
-                          onClick={(e) => { e.stopPropagation(); setReportFor(m.id); }}
-                          title={t("Report", "Report")}
+                          style={{ ...styles.act, color: "#5a6070", background: "none", border: "none", cursor: "pointer", padding: "4px 8px", fontSize: 18, lineHeight: 1 }}
+                          onClick={(e) => { e.stopPropagation(); setMenuFor(menuFor === m.id ? null : m.id); }}
+                          title={t("More", "और")}
+                          aria-label={t("More", "और")}
                         >
-                          ⚑
+                          ⋮
                         </button>
-                      )}
-                      {session?.user.id === m.user_id && (
-                        <button
-                          style={{ ...styles.act, color: "#5a6070", marginLeft: "auto", background: "none", border: "none", cursor: "pointer" }}
-                          onClick={(e) => { e.stopPropagation(); deletePost(m.id); }}
-                          title={t("Delete", "Delete")}
-                        >
-                          🗑
-                        </button>
-                      )}
+                        {menuFor === m.id && <PostMenu post={m} />}
+                      </div>
                     </div>
                   </div>
                 ))
@@ -863,24 +949,17 @@ export default function Qvintess() {
                     {liked.has(activMsg.id) ? "♥" : "♡"} {activMsg.likes}
                   </button>
                   <span style={styles.act}>💬 {activMsg.comments.length} {t("replies", "जवाब")}</span>
-                  {session?.user.id !== activMsg.user_id && (
+                  <div style={{ marginLeft: "auto", position: "relative" }}>
                     <button
-                      style={{ ...styles.act, color: reported.has(activMsg.id) ? "#ff5b7a" : "#5a6070", marginLeft: "auto", background: "none", border: "none", cursor: "pointer" }}
-                      onClick={() => setReportFor(activMsg.id)}
-                      title={t("Report", "Report")}
+                      style={{ ...styles.act, color: "#5a6070", background: "none", border: "none", cursor: "pointer", padding: "4px 8px", fontSize: 18, lineHeight: 1 }}
+                      onClick={(e) => { e.stopPropagation(); setMenuFor(menuFor === activMsg.id ? null : activMsg.id); }}
+                      title={t("More", "और")}
+                      aria-label={t("More", "और")}
                     >
-                      ⚑
+                      ⋮
                     </button>
-                  )}
-                  {session?.user.id === activMsg.user_id && (
-                    <button
-                      style={{ ...styles.act, color: "#5a6070", marginLeft: "auto", background: "none", border: "none", cursor: "pointer" }}
-                      onClick={() => deletePost(activMsg.id)}
-                      title={t("Delete", "Delete")}
-                    >
-                      🗑
-                    </button>
-                  )}
+                    {menuFor === activMsg.id && <PostMenu post={activMsg} />}
+                  </div>
                 </div>
               </div>
               <div style={{ padding: "12px 16px", fontFamily: "monospace", fontSize: 11, color: "#5a6070", textTransform: "uppercase", letterSpacing: 1.5, borderBottom: "1px solid rgba(255,255,255,0.07)" }}>
