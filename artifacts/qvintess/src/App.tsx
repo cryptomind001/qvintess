@@ -414,7 +414,6 @@ export default function Qvintess() {
     setReportBusy(true);
     const { error } = await supabase.from("reports").insert({
       post_id: id,
-      post_owner_id: post.user_id,
       reporter_id: session.user.id,
       reason,
     });
@@ -452,11 +451,21 @@ export default function Qvintess() {
       }
     }
 
-    const { count: ownerCount } = await supabase
-      .from("reports")
-      .select("id", { count: "exact", head: true })
-      .eq("post_owner_id", post.user_id);
-    if ((ownerCount ?? 0) >= REPORT_BAN_THRESHOLD) {
+    // Count reports across all posts owned by this user (no owner column on reports).
+    const { data: ownerPosts } = await supabase
+      .from("posts")
+      .select("id")
+      .eq("user_id", post.user_id);
+    const ownerPostIds = (ownerPosts ?? []).map((p: { id: number }) => p.id);
+    let ownerCount = 0;
+    if (ownerPostIds.length > 0) {
+      const { count } = await supabase
+        .from("reports")
+        .select("id", { count: "exact", head: true })
+        .in("post_id", ownerPostIds);
+      ownerCount = count ?? 0;
+    }
+    if (ownerCount >= REPORT_BAN_THRESHOLD) {
       await supabase.from("profiles").update({ banned: true }).eq("id", post.user_id);
       // Remove all of their posts from the local feed view.
       setMsgs((p) => p.filter((m) => m.user_id !== post.user_id));
